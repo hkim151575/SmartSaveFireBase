@@ -7,7 +7,9 @@ import 'package:wfer_flousk_firebase/core/navigation/app_router.dart';
 import 'package:wfer_flousk_firebase/core/services/home_widget_service.dart';
 import 'package:wfer_flousk_firebase/core/widgets/gradient_background.dart';
 import 'package:wfer_flousk_firebase/presentation/controllers/settings_controller.dart';
+import 'package:wfer_flousk_firebase/presentation/controllers/tools_controller.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/accounts/account_selector_page.dart';
+import 'package:wfer_flousk_firebase/presentation/pages/auth/lock_screen_page.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/onboarding/onboarding_page.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/shell/main_shell_page.dart';
 import 'package:wfer_flousk_firebase/presentation/widgets/app_logo.dart';
@@ -48,16 +50,32 @@ class _SplashPageState extends State<SplashPage>
     if (!mounted) {
       return;
     }
+
     final SettingsController settings = context.read<SettingsController>();
+    final ToolsController tools = context.read<ToolsController>();
     final HomeWidgetService homeWidgetService = context
         .read<HomeWidgetService>();
     final NavigatorState navigator = Navigator.of(context);
+
     if (!settings.maintenanceNoticeAcknowledged) {
       // Do not block splash navigation if cloud write is denied/offline.
       unawaited(
         settings.setMaintenanceNoticeAcknowledged(true).catchError((_) {}),
       );
     }
+
+    // If the app is locked (biometric and/or PIN enabled), push the lock
+    // screen as a real route on top of the splash screen and wait for it
+    // to be popped (i.e. successfully unlocked) before continuing.
+    if (tools.isLocked) {
+      await navigator.push<void>(
+        MaterialPageRoute<void>(builder: (_) => const LockScreenPage()),
+      );
+      if (!mounted) {
+        return;
+      }
+    }
+
     final HomeWidgetQuickAction? launchAction = await homeWidgetService
         .initiallyLaunchedQuickAction();
     final Widget nextPage = settings.hasCompletedOnboarding
@@ -118,4 +136,3 @@ class _SplashPageState extends State<SplashPage>
     );
   }
 }
-

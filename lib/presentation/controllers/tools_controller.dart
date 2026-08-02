@@ -54,9 +54,13 @@ class ToolsController extends ChangeNotifier {
   bool _authBusy = false;
   bool _biometricEnabled = false;
   bool _pinEnabled = false;
-  String _pinCode = '';
+  // The PIN itself is NEVER stored or held here in plain text. Only a
+  // SHA-256 hash (salted) is kept, both in memory and in Firestore.
+  String _pinHash = '';
+  String _pinSalt = '';
   bool _biometricSupported = false;
   bool _locked = false;
+  bool _authInProgress = false;
 
   String? _lastCloudError;
   OcrScanResult? _lastOcrResult;
@@ -76,7 +80,7 @@ class ToolsController extends ChangeNotifier {
   bool get pinEnabled => _pinEnabled;
   bool get biometricSupported => _biometricSupported;
   bool get isLocked => _locked;
-  String get pinCode => _pinCode;
+  bool get authInProgress => _authInProgress;
 
   bool get cloudAvailable => _firebaseToolkitService.isAvailable;
   String? get cloudInitError => _firebaseToolkitService.initError;
@@ -118,12 +122,20 @@ class ToolsController extends ChangeNotifier {
 
       _biometricEnabled = _storeService.biometricEnabled;
       _pinEnabled = _storeService.pinEnabled;
-      _pinCode = _storeService.pinCode;
+      _pinHash = _storeService.pinHash;
+      _pinSalt = _storeService.pinSalt;
 
       _locked = _biometricEnabled || _pinEnabled;
 
       await _localNotificationService.initialize();
       _biometricSupported = await _securityService.canUseBiometrics();
+
+      // NOTE: we intentionally do NOT attempt an auto-unlock here.
+      // This runs before runApp(), i.e. before any widget is on screen,
+      // so a native biometric prompt at this point can appear over a
+      // blank screen and race with LockScreenPage's own auto-unlock
+      // call once the UI is actually ready. LockScreenPage is the single
+      // place responsible for triggering tryAutoUnlock().
 
       await _firebaseToolkitService.initialize();
       if (_firebaseToolkitService.isAvailable) {
@@ -899,21 +911,34 @@ class ToolsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sets (or updates) the app-lock PIN. The plain [pin] is only ever used
+  /// in-memory, for the instant it takes to hash it with a fresh random
+  /// salt — it is never persisted and never sent anywhere in plain text.
   Future<void> setPinCode(String pin) async {
-    _pinCode = pin;
-    _pinEnabled = pin.isNotEmpty;
-    await _storeService.setPinCode(pin);
-    await _storeService.setPinEnabled(_pinEnabled);
-    if (_pinEnabled) {
-      _locked = true;
+    if (pin.isEmpty) {
+      await disablePin();
+      return;
     }
+
+    final String salt = _securityService.generateSalt();
+    final String hash = _securityService.hashPin(pin, salt);
+
+    _pinHash = hash;
+    _pinSalt = salt;
+    _pinEnabled = true;
+
+    await _storeService.setPinCredentials(hash: hash, salt: salt);
+    await _storeService.setPinEnabled(true);
+
+    _locked = true;
     notifyListeners();
   }
 
   Future<void> disablePin() async {
-    _pinCode = '';
+    _pinHash = '';
+    _pinSalt = '';
     _pinEnabled = false;
-    await _storeService.setPinCode('');
+    await _storeService.setPinCredentials(hash: '', salt: '');
     await _storeService.setPinEnabled(false);
     if (!_biometricEnabled) {
       _locked = false;
@@ -933,16 +958,46 @@ class ToolsController extends ChangeNotifier {
       return false;
     }
 
-    final bool ok = await _securityService.authenticate();
-    if (ok) {
-      _locked = false;
+    if (_authInProgress) {
+      return false;
+    }
+
+    _authInProgress = true;
+    notifyListeners();
+
+    try {
+      final bool ok = await _securityService.authenticate();
+
+      if (ok) {
+        _locked = false;
+        notifyListeners();
+      }
+
+      return ok;
+    } finally {
+      _authInProgress = false;
       notifyListeners();
     }
-    return ok;
   }
 
+  Future<bool> tryAutoUnlock() async {
+    if (!_locked) {
+      return true;
+    }
+
+    if (!_biometricEnabled) {
+      return false;
+    }
+
+    return unlockWithBiometric();
+  }
+
+  /// Verifies a typed PIN against the stored salted hash. The plain [pin]
+  /// argument is only compared in-memory via [SecurityService.verifyPin]
+  /// and is never stored.
   bool unlockWithPin(String pin) {
-    final bool ok = _pinEnabled && pin == _pinCode;
+    final bool ok = _pinEnabled &&
+        _securityService.verifyPin(pin, _pinSalt, _pinHash);
     if (ok) {
       _locked = false;
       notifyListeners();
@@ -1038,4 +1093,3 @@ class ToolsController extends ChangeNotifier {
     super.dispose();
   }
 }
-

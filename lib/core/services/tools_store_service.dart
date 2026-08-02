@@ -15,7 +15,8 @@ class ToolsStoreService {
 
   bool _biometricEnabled = false;
   bool _pinEnabled = false;
-  String _pinCode = '';
+  String _pinHash = '';
+  String _pinSalt = '';
   String _smartSaving80Month = '';
   String _smartSaving100Month = '';
 
@@ -63,7 +64,20 @@ class ToolsStoreService {
 
       _biometricEnabled = settingsRaw['biometric_enabled'] as bool? ?? false;
       _pinEnabled = settingsRaw['pin_enabled'] as bool? ?? false;
-      _pinCode = settingsRaw['pin_code'] as String? ?? '';
+      // Legacy plaintext field kept only for backward-compatible reads;
+      // it is never written again after this migration.
+      final String legacyPlainPin =
+          settingsRaw['pin_code'] as String? ?? '';
+      _pinHash = settingsRaw['pin_hash'] as String? ?? '';
+      _pinSalt = settingsRaw['pin_salt'] as String? ?? '';
+
+      // One-time silent migration: if an old plaintext PIN is found and no
+      // hash exists yet, disable it so the user is prompted to re-set a PIN
+      // securely instead of leaving a plaintext credential active.
+      if (legacyPlainPin.isNotEmpty && _pinHash.isEmpty) {
+        _pinEnabled = false;
+      }
+
       _smartSaving80Month =
           settingsRaw['smart_saving_80_month'] as String? ?? '';
       _smartSaving100Month =
@@ -128,11 +142,20 @@ class ToolsStoreService {
     await _saveToolSettings(<String, dynamic>{'pin_enabled': value});
   }
 
-  String get pinCode => _pinCode;
+  String get pinHash => _pinHash;
+  String get pinSalt => _pinSalt;
 
-  Future<void> setPinCode(String value) async {
-    _pinCode = value;
-    await _saveToolSettings(<String, dynamic>{'pin_code': value});
+  /// Persists the hashed PIN and its salt. The raw PIN itself must never
+  /// be passed to this method or stored anywhere. Any legacy plaintext
+  /// 'pin_code' field left over in Firestore is simply ignored from now on
+  /// (it is never read back once a hash exists).
+  Future<void> setPinCredentials({required String hash, required String salt}) async {
+    _pinHash = hash;
+    _pinSalt = salt;
+    await _saveToolSettings(<String, dynamic>{
+      'pin_hash': hash,
+      'pin_salt': salt,
+    });
   }
 
   String get smartSaving80Month => _smartSaving80Month;
@@ -166,7 +189,8 @@ class ToolsStoreService {
     final Map<String, dynamic> mergedSettings = <String, dynamic>{
       'biometric_enabled': _biometricEnabled,
       'pin_enabled': _pinEnabled,
-      'pin_code': _pinCode,
+      'pin_hash': _pinHash,
+      'pin_salt': _pinSalt,
       'smart_saving_80_month': _smartSaving80Month,
       'smart_saving_100_month': _smartSaving100Month,
       ...values,
@@ -193,4 +217,3 @@ class ToolsStoreService {
     };
   }
 }
-

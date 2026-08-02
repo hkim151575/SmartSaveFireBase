@@ -39,6 +39,9 @@ dependencies:
   cloud_firestore: ^6.3.0
   firebase_crashlytics: ^5.0.0
 
+  
+  crypto: ^3.0.5
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -50,7 +53,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/
-    - assets/images/
     - assets/branding/
 
 flutter_launcher_icons:

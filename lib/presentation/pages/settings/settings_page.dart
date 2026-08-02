@@ -19,6 +19,8 @@ import 'package:wfer_flousk_firebase/domain/entities/expense.dart';
 import 'package:wfer_flousk_firebase/presentation/controllers/expense_controller.dart';
 import 'package:wfer_flousk_firebase/presentation/controllers/purchase_controller.dart';
 import 'package:wfer_flousk_firebase/presentation/controllers/settings_controller.dart';
+import 'package:wfer_flousk_firebase/presentation/controllers/tools_controller.dart';
+import 'package:wfer_flousk_firebase/presentation/pages/auth/app_lock_setup_page.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/pro/pro_page.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/settings/wallet_manager_page.dart';
 import 'package:wfer_flousk_firebase/presentation/widgets/expense_filter_bottom_sheet.dart';
@@ -39,7 +41,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _animateIn = false;
   bool _remindersEnabled = true;
   bool _quickAddEnabled = true;
-  bool _fingerprintEnabled = false;
+  // NOTE: biometric state now comes directly from ToolsController,
+  // it is no longer tracked as fake local widget state.
   String _weekStart = 'Monday';
   TimeOfDay _reminderTime = const TimeOfDay(hour: 20, minute: 0);
   ExpenseAdvancedFilter _reportFilter = const ExpenseAdvancedFilter();
@@ -371,6 +374,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _securityCard(BuildContext context, SettingsController settings) {
     final bool isPro = settings.isPro;
+    final ToolsController tools = context.watch<ToolsController>();
     return SettingsSectionCard(
       title: _t('Security', fr: 'Securite'),
       children: <Widget>[
@@ -389,21 +393,35 @@ class _SettingsPageState extends State<SettingsPage> {
               _proGateSheet();
               return;
             }
-            _snack(_t('App Lock setup placeholder.'));
+            // Real navigation to the app-lock setup screen, as a proper
+            // route (MaterialPageRoute) rather than a dialog/snackbar, so
+            // it fully replaces this screen instead of overlapping it.
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const AppLockSetupPage(),
+              ),
+            );
           },
           showDivider: true,
         ),
         SettingsRow(
           icon: Icons.fingerprint_rounded,
           title: _t('Fingerprint', fr: 'Empreinte'),
-          subtitle: _t('Unlock with biometric', fr: 'Debloquer avec biometrie'),
+          subtitle: tools.biometricSupported
+              ? _t('Unlock with biometric', fr: 'Debloquer avec biometrie')
+              : _t(
+                  'Not available on this device',
+                  fr: 'Non disponible sur cet appareil',
+                ),
           dimmed: !isPro,
           trailing: isPro
               ? Switch.adaptive(
-                  value: _fingerprintEnabled,
-                  onChanged: (bool value) {
-                    setState(() => _fingerprintEnabled = value);
-                  },
+                  value: tools.biometricEnabled,
+                  onChanged: tools.biometricSupported
+                      ? (bool value) async {
+                          await tools.setBiometricEnabled(value);
+                        }
+                      : null,
                 )
               : Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1680,4 +1698,3 @@ class _FeatureLine extends StatelessWidget {
     );
   }
 }
-
