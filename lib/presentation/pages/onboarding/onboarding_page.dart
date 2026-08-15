@@ -8,6 +8,7 @@ import 'package:wfer_flousk_firebase/core/widgets/glass_card.dart';
 import 'package:wfer_flousk_firebase/core/widgets/gradient_background.dart';
 import 'package:wfer_flousk_firebase/presentation/controllers/settings_controller.dart';
 import 'package:wfer_flousk_firebase/presentation/pages/accounts/account_selector_page.dart';
+import 'package:wfer_flousk_firebase/presentation/pages/auth/pro_login_page.dart';
 import 'package:wfer_flousk_firebase/presentation/widgets/app_logo.dart';
 
 class OnboardingPage extends StatefulWidget {
@@ -62,6 +63,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 Expanded(
                   child: PageView(
                     controller: _pageController,
+                    // NeverScrollableScrollPhysics: the name-entry form on
+                    // page 0 must be validated (form.validate()) before
+                    // advancing. A free swipe would let the user jump
+                    // straight to the last page and finish onboarding with
+                    // an empty first/last name, since only the "Next"
+                    // button enforces that validation. Navigation is now
+                    // only possible via the Next / Last / Skip buttons,
+                    // all of which go through the same validated path.
+                    physics: const NeverScrollableScrollPhysics(),
                     onPageChanged: (int value) {
                       setState(() => _currentPage = value);
                     },
@@ -485,6 +495,30 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
+              const SizedBox(height: 14),
+              // Discreet entry point to Cloud Login: does not interfere
+              // with the main "Start" flow (which still goes straight to
+              // AccountSelectorPage). Only for users who already have a
+              // cloud account and want to sign in before continuing.
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const ProLoginPage(),
+                    ),
+                  );
+                },
+                child: Text(
+                  _t(
+                    'Already have a cloud account? Sign in',
+                    fr: 'Deja un compte cloud ? Se connecter',
+                  ),
+                  style: const TextStyle(
+                    color: AppColors.skyBlue,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -677,4 +711,3 @@ class _OnboardingPageState extends State<OnboardingPage> {
     await _goToPage(_lastPageIndex);
   }
 }
-

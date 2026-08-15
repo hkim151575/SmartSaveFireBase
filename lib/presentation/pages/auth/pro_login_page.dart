@@ -28,6 +28,8 @@ class _ProLoginPageState extends State<ProLoginPage>
   late final TabController _tabController;
 
   bool _submitting = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
 
   bool get _isSignUp => _tabController.index == 1;
 
@@ -155,10 +157,22 @@ class _ProLoginPageState extends State<ProLoginPage>
                               const SizedBox(height: UiTokens.spacingSm),
                               TextFormField(
                                 controller: _passwordController,
-                                obscureText: true,
+                                obscureText: _obscurePassword,
                                 decoration: InputDecoration(
                                   hintText: _t('Password', fr: 'Mot de passe'),
                                   prefixIcon: Icon(Icons.lock_outline_rounded),
+                                  suffixIcon: IconButton(
+                                    icon: Icon(
+                                      _obscurePassword
+                                          ? Icons.visibility
+                                          : Icons.visibility_off,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _obscurePassword = !_obscurePassword;
+                                      });
+                                    },
+                                  ),
                                 ),
                                 validator: (String? value) {
                                   final String text = value?.trim() ?? '';
@@ -175,7 +189,7 @@ class _ProLoginPageState extends State<ProLoginPage>
                                 const SizedBox(height: UiTokens.spacingSm),
                                 TextFormField(
                                   controller: _confirmController,
-                                  obscureText: true,
+                                  obscureText: _obscureConfirm,
                                   decoration: InputDecoration(
                                     hintText: _t(
                                       'Confirm Password',
@@ -183,6 +197,18 @@ class _ProLoginPageState extends State<ProLoginPage>
                                     ),
                                     prefixIcon: Icon(
                                       Icons.verified_user_outlined,
+                                    ),
+                                    suffixIcon: IconButton(
+                                      icon: Icon(
+                                        _obscureConfirm
+                                            ? Icons.visibility
+                                            : Icons.visibility_off,
+                                      ),
+                                      onPressed: () {
+                                        setState(() {
+                                          _obscureConfirm = !_obscureConfirm;
+                                        });
+                                      },
                                     ),
                                   ),
                                   validator: (String? value) {
@@ -344,6 +370,14 @@ class _ProLoginPageState extends State<ProLoginPage>
       return;
     }
 
+    // Clear password fields right after a successful sign-in/sign-up: the
+    // credentials have already been sent and are no longer needed, there
+    // is no reason to keep them sitting in the text controllers. The email
+    // field is left as-is since it is not sensitive and is convenient to
+    // keep visible (e.g. before logging out and back in).
+    _passwordController.clear();
+    _confirmController.clear();
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -358,4 +392,3 @@ class _ProLoginPageState extends State<ProLoginPage>
     );
   }
 }
-
