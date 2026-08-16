@@ -50,6 +50,7 @@ class FirebaseToolkitService {
   String? get initError => _initError;
   String? get currentUserEmail => _dataService.currentUser?.email;
   bool get isLoggedIn => !(_dataService.currentUser?.isAnonymous ?? true);
+  bool get isEmailVerified => _dataService.currentUser?.emailVerified ?? false;
   bool get isCrashReportingEnabled => _crashReportingEnabled;
   int get freeMonthlyUsageLimit => _freeMonthlyLimit;
 
@@ -96,12 +97,57 @@ class FirebaseToolkitService {
         );
       }
 
+      // Best-effort: a failure here should never block account creation.
+      try {
+        final User? created = _dataService.currentUser;
+        if (created != null && !created.emailVerified) {
+          await created.sendEmailVerification();
+        }
+      } catch (_) {
+        // Ignored on purpose: verification email is a nice-to-have, not
+        // a requirement for the account to be usable.
+      }
+
       await _afterAuthChange();
       return null;
     } on FirebaseAuthException catch (error) {
       return _authErrorMessage(error);
     } catch (error) {
       return 'Signup failed: $error';
+    }
+  }
+
+  /// Sends a password reset email for the given [email]. Returns null on
+  /// success, or a user-facing error message on failure.
+  Future<String?> sendPasswordResetEmail({required String email}) async {
+    try {
+      await _dataService.auth.sendPasswordResetEmail(email: email.trim());
+      return null;
+    } on FirebaseAuthException catch (error) {
+      return _authErrorMessage(error);
+    } catch (error) {
+      return 'Could not send reset email: $error';
+    }
+  }
+
+  /// Resends a verification email to the currently signed-in user, if any
+  /// and if not already verified. Returns null on success, or a
+  /// user-facing error message on failure.
+  Future<String?> sendEmailVerification() async {
+    try {
+      final User? current = _dataService.currentUser;
+      if (current == null) {
+        return 'No signed-in account.';
+      }
+      if (current.emailVerified) {
+        return null;
+      }
+      await current.sendEmailVerification();
+      return null;
+    } on FirebaseAuthException catch (error) {
+      return _authErrorMessage(error);
+    } catch (error) {
+      return 'Could not send verification email: $error';
     }
   }
 

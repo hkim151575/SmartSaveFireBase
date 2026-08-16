@@ -85,6 +85,7 @@ class ToolsController extends ChangeNotifier {
   bool get cloudAvailable => _firebaseToolkitService.isAvailable;
   String? get cloudInitError => _firebaseToolkitService.initError;
   String? get userEmail => _firebaseToolkitService.currentUserEmail;
+  bool get isEmailVerified => _firebaseToolkitService.isEmailVerified;
   bool get crashMonitoringEnabled =>
       _firebaseToolkitService.isCrashReportingEnabled;
 
@@ -666,6 +667,60 @@ class ToolsController extends ChangeNotifier {
       localNotify: false,
     );
     notifyListeners();
+  }
+
+  /// Sends a password reset email. Returns null on success, or an error
+  /// message to show the user on failure.
+  Future<String?> sendPasswordResetEmail(String email) async {
+    _authBusy = true;
+    notifyListeners();
+
+    final String? error = await _firebaseToolkitService
+        .sendPasswordResetEmail(email: email.trim());
+
+    _authBusy = false;
+
+    if (error == null) {
+      await _pushNotice(
+        title: _t('Password Reset Sent', fr: 'Reinitialisation envoyee'),
+        message: _t(
+          'Check your inbox for the reset link.',
+          fr: 'Verifiez votre boite mail pour le lien de reinitialisation.',
+        ),
+        tool: 'cloud_sync',
+        localNotify: false,
+      );
+    }
+
+    notifyListeners();
+    return error;
+  }
+
+  /// Resends a verification email to the currently signed-in user.
+  /// Returns null on success, or an error message on failure.
+  Future<String?> resendEmailVerification() async {
+    _authBusy = true;
+    notifyListeners();
+
+    final String? error = await _firebaseToolkitService
+        .sendEmailVerification();
+
+    _authBusy = false;
+
+    if (error == null) {
+      await _pushNotice(
+        title: _t('Verification Email Sent', fr: 'Email de verification envoye'),
+        message: _t(
+          'Check your inbox to verify your email address.',
+          fr: 'Verifiez votre boite mail pour confirmer votre adresse.',
+        ),
+        tool: 'cloud_sync',
+        localNotify: false,
+      );
+    }
+
+    notifyListeners();
+    return error;
   }
 
   Future<String?> uploadCloud(List<Expense> expenses) async {

@@ -25,6 +25,7 @@ class _ProLoginPageState extends State<ProLoginPage>
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _confirmController = TextEditingController();
+  final TextEditingController _resetEmailController = TextEditingController();
   late final TabController _tabController;
 
   bool _submitting = false;
@@ -58,6 +59,7 @@ class _ProLoginPageState extends State<ProLoginPage>
     _emailController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
+    _resetEmailController.dispose();
     super.dispose();
   }
 
@@ -185,6 +187,24 @@ class _ProLoginPageState extends State<ProLoginPage>
                                   return null;
                                 },
                               ),
+                              if (!_isSignUp)
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: _submitting || tools.authBusy
+                                        ? null
+                                        : _openForgotPasswordDialog,
+                                    child: Text(
+                                      _t(
+                                        'Forgot password?',
+                                        fr: 'Mot de passe oublie ?',
+                                      ),
+                                      style: const TextStyle(
+                                        color: AppColors.skyBlue,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               if (_isSignUp) ...<Widget>[
                                 const SizedBox(height: UiTokens.spacingSm),
                                 TextFormField(
@@ -268,6 +288,67 @@ class _ProLoginPageState extends State<ProLoginPage>
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(fontWeight: FontWeight.w700),
                         ),
+                        if (tools.userEmail != null &&
+                            !tools.isEmailVerified) ...<Widget>[
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              color: Colors.orange.withValues(alpha: 0.12),
+                              border: Border.all(
+                                color: Colors.orange.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                const Icon(
+                                  Icons.mark_email_unread_outlined,
+                                  color: Colors.orange,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        _t(
+                                          'Email not verified yet.',
+                                          fr: 'Email pas encore verifie.',
+                                        ),
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          padding: EdgeInsets.zero,
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: tools.authBusy
+                                            ? null
+                                            : _resendVerificationEmail,
+                                        child: Text(
+                                          _t(
+                                            'Resend verification email',
+                                            fr: 'Renvoyer l email de verification',
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         Text(
                           usage.isPro
@@ -387,6 +468,116 @@ class _ProLoginPageState extends State<ProLoginPage>
                   fr: 'Compte cree avec succes.',
                 )
               : _t('Logged in successfully.', fr: 'Connexion reussie.'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openForgotPasswordDialog() async {
+    // Reuse a controller that belongs to this State (created once, disposed
+    // once in dispose()) instead of creating a fresh TextEditingController
+    // per dialog and disposing it right after showDialog() returns. Disposing
+    // a controller immediately after popping a dialog can race with the
+    // dialog's closing/exit animation (the TextFormField using it may still
+    // be mid-teardown), which is what caused the
+    // "_dependents.isEmpty is not true" assertion crash.
+    _resetEmailController.text = _emailController.text.trim();
+    final GlobalKey<FormState> resetFormKey = GlobalKey<FormState>();
+
+    final String? email = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: Text(
+            _t('Reset Password', fr: 'Reinitialiser le mot de passe'),
+          ),
+          content: Form(
+            key: resetFormKey,
+            child: TextFormField(
+              controller: _resetEmailController,
+              keyboardType: TextInputType.emailAddress,
+              autofocus: true,
+              decoration: InputDecoration(
+                hintText: _t('Email', fr: 'Email'),
+                prefixIcon: const Icon(Icons.email_outlined),
+              ),
+              validator: (String? value) {
+                final String text = value?.trim() ?? '';
+                if (text.isEmpty || !text.contains('@')) {
+                  return _t(
+                    'Enter a valid email.',
+                    fr: 'Entrez un email valide.',
+                  );
+                }
+                return null;
+              },
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(_t('Cancel', fr: 'Annuler')),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final FormState? form = resetFormKey.currentState;
+                if (form == null || !form.validate()) {
+                  return;
+                }
+                Navigator.of(
+                  dialogContext,
+                ).pop(_resetEmailController.text.trim());
+              },
+              child: Text(_t('Send Link', fr: 'Envoyer le lien')),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (email == null || email.isEmpty) {
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+
+    final ToolsController tools = context.read<ToolsController>();
+    final String? error = await tools.sendPasswordResetEmail(email);
+
+    if (!mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error ??
+              _t(
+                'Reset link sent. Check your inbox.',
+                fr: 'Lien envoye. Verifiez votre boite mail.',
+              ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _resendVerificationEmail() async {
+    final ToolsController tools = context.read<ToolsController>();
+    final String? error = await tools.resendEmailVerification();
+
+    if (!mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          error ??
+              _t(
+                'Verification email sent.',
+                fr: 'Email de verification envoye.',
+              ),
         ),
       ),
     );
