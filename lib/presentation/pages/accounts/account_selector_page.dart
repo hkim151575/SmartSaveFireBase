@@ -30,7 +30,7 @@ class AccountSelectorPage extends StatefulWidget {
 }
 
 class _AccountSelectorPageState extends State<AccountSelectorPage> {
-  bool _navigating = false;
+  String? _navigatingAccountId;
 
   String _t(String english, {String? fr}) {
     return context.l10n.phrase(english, french: fr);
@@ -67,6 +67,8 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
                       settings: settings,
                       expenses: expenses,
                       account: account,
+                      isNavigating: _navigatingAccountId == account.id,
+                      anyNavigating: _navigatingAccountId != null,
                     );
                   },
                 ),
@@ -132,6 +134,8 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
     required SettingsController settings,
     required ExpenseController expenses,
     required BankAccount account,
+    required bool isNavigating,
+    required bool anyNavigating,
   }) {
     final bool selected = account.id == settings.activeBankAccountId;
     final _AccountStats stats = _buildStats(
@@ -143,8 +147,10 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
 
     return InkWell(
       borderRadius: BorderRadius.circular(20),
-      onTap: _navigating ? null : () => _selectAccount(settings, account.id),
-      child: AnimatedContainer(
+      onTap: anyNavigating ? null : () => _selectAccount(settings, account.id),
+      child: Opacity(
+        opacity: anyNavigating && !isNavigating ? 0.55 : 1,
+        child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -214,7 +220,16 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
                     ],
                   ),
                 ),
-                if (selected)
+                if (isNavigating)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                else if (selected)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -285,9 +300,11 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
+
 
   Widget _metric(String label, double value, String currencyCode) {
     return Expanded(
@@ -329,11 +346,31 @@ class _AccountSelectorPageState extends State<AccountSelectorPage> {
     SettingsController settings,
     String accountId,
   ) async {
-    if (_navigating) {
+    if (_navigatingAccountId != null) {
       return;
     }
-    setState(() => _navigating = true);
-    await settings.setActiveBankAccount(accountId);
+    setState(() => _navigatingAccountId = accountId);
+
+    try {
+      await settings.setActiveBankAccount(accountId);
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _navigatingAccountId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _t(
+              'Could not select this wallet. Check your connection and try again.',
+              fr: 'Impossible de selectionner ce portefeuille. Verifiez votre connexion et reessayez.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
     if (!mounted) {
       return;
     }
