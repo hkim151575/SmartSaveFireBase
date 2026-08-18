@@ -102,8 +102,12 @@ class _HomePageState extends State<HomePage> {
         .weeklyComparisonForAccount(activeAccountId);
     final double currentWeek = weekly['Current Week'] ?? 0;
     final double previousWeek = weekly['Previous Week'] ?? 0;
-    final double percentageChange = previousWeek <= 0
-        ? 12
+    // Null when there isn't enough history to compute a meaningful trend
+    // (e.g. a brand new account with no prior week of data), instead of
+    // fabricating a placeholder "+12%" that would mislead the user into
+    // thinking real growth was measured.
+    final double? percentageChange = previousWeek <= 0
+        ? null
         : ((previousWeek - currentWeek) / previousWeek * 100);
 
     final List<double> sparklinePoints = _buildSparklinePoints(
@@ -816,6 +820,8 @@ class _HomePageState extends State<HomePage> {
         .id;
     String amountInput = '';
     String noteInput = '';
+    bool submitting = false;
+    String? errorText;
 
     await showDialog<void>(
       context: context,
@@ -859,22 +865,24 @@ class _HomePageState extends State<HomePage> {
                                     ),
                               )
                               .toList(growable: false),
-                          onChanged: (String? value) {
-                            if (value == null) {
-                              return;
-                            }
-                            setDialogState(() {
-                              fromAccountId = value;
-                              if (toAccountId == fromAccountId) {
-                                toAccountId = accounts
-                                    .firstWhere(
-                                      (BankAccount account) =>
-                                          account.id != value,
-                                    )
-                                    .id;
-                              }
-                            });
-                          },
+                          onChanged: submitting
+                              ? null
+                              : (String? value) {
+                                  if (value == null) {
+                                    return;
+                                  }
+                                  setDialogState(() {
+                                    fromAccountId = value;
+                                    if (toAccountId == fromAccountId) {
+                                      toAccountId = accounts
+                                          .firstWhere(
+                                            (BankAccount account) =>
+                                                account.id != value,
+                                          )
+                                          .id;
+                                    }
+                                  });
+                                },
                         ),
                         const SizedBox(height: 10),
                         DropdownButtonFormField<String>(
@@ -900,26 +908,36 @@ class _HomePageState extends State<HomePage> {
                                     ),
                               )
                               .toList(growable: false),
-                          onChanged: (String? value) {
-                            if (value == null) {
-                              return;
-                            }
-                            setDialogState(() => toAccountId = value);
-                          },
+                          onChanged: submitting
+                              ? null
+                              : (String? value) {
+                                  if (value == null) {
+                                    return;
+                                  }
+                                  setDialogState(() => toAccountId = value);
+                                },
                         ),
                         const SizedBox(height: 10),
                         TextFormField(
+                          enabled: !submitting,
                           keyboardType: const TextInputType.numberWithOptions(
                             decimal: true,
                           ),
-                          onChanged: (String value) => amountInput = value,
+                          onChanged: (String value) {
+                            amountInput = value;
+                            if (errorText != null) {
+                              setDialogState(() => errorText = null);
+                            }
+                          },
                           decoration: InputDecoration(
                             hintText: _t('Amount', fr: 'Montant'),
                             prefixIcon: Icon(Icons.payments_rounded),
+                            errorText: errorText,
                           ),
                         ),
                         const SizedBox(height: 10),
                         TextFormField(
+                          enabled: !submitting,
                           onChanged: (String value) => noteInput = value,
                           decoration: InputDecoration(
                             hintText: _t(
@@ -934,111 +952,170 @@ class _HomePageState extends State<HomePage> {
                   ),
                   actions: <Widget>[
                     TextButton(
-                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      onPressed: submitting
+                          ? null
+                          : () => Navigator.of(dialogContext).pop(),
                       child: Text(_t('Cancel', fr: 'Annuler')),
                     ),
                     ElevatedButton(
-                      onPressed: () async {
-                        final double amount =
-                            double.tryParse(
-                              amountInput.trim().replaceAll(',', '.'),
-                            ) ??
-                            0;
-                        if (amount <= 0 || fromAccountId == toAccountId) {
-                          return;
-                        }
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              final double amount =
+                                  double.tryParse(
+                                    amountInput.trim().replaceAll(',', '.'),
+                                  ) ??
+                                  0;
+                              if (amount <= 0) {
+                                setDialogState(() {
+                                  errorText = _t(
+                                    'Please enter a valid amount.',
+                                    fr: 'Veuillez entrer un montant valide.',
+                                  );
+                                });
+                                return;
+                              }
+                              if (fromAccountId == toAccountId) {
+                                setDialogState(() {
+                                  errorText = _t(
+                                    'Choose two different accounts.',
+                                    fr: 'Choisissez deux comptes differents.',
+                                  );
+                                });
+                                return;
+                              }
 
-                        final ExpenseController expenseController = context
-                            .read<ExpenseController>();
-                        final ToolsController toolsController = context
-                            .read<ToolsController>();
+                              // Guard against double-submission: disables
+                              // both buttons and every field for the
+                              // duration of the Firestore write, so a
+                              // fast double-tap cannot create the same
+                              // transfer twice.
+                              setDialogState(() {
+                                submitting = true;
+                                errorText = null;
+                              });
 
-                        final BankAccount fromAccount = accounts.firstWhere(
-                          (BankAccount account) => account.id == fromAccountId,
-                        );
-                        final BankAccount toAccount = accounts.firstWhere(
-                          (BankAccount account) => account.id == toAccountId,
-                        );
+                              final ExpenseController expenseController =
+                                  context.read<ExpenseController>();
+                              final ToolsController toolsController = context
+                                  .read<ToolsController>();
 
-                        final String transferId = const Uuid().v4();
-                        final String noteBase = noteInput.trim();
-                        final String toAccountName = settings
-                            .displayBankAccountName(toAccount);
-                        final String fromAccountName = settings
-                            .displayBankAccountName(fromAccount);
-                        final String sourceNote = noteBase.isEmpty
-                            ? _ta(
-                                'Transfer to {target}',
-                                <String, String>{'target': toAccountName},
-                                fr: 'Transfert vers {target}',
-                              )
-                            : '$noteBase -> $toAccountName';
-                        final String targetNote = noteBase.isEmpty
-                            ? _ta(
-                                'Transfer from {source}',
-                                <String, String>{'source': fromAccountName},
-                                fr: 'Transfert depuis {source}',
-                              )
-                            : '$noteBase <- $fromAccountName';
+                              final BankAccount fromAccount = accounts
+                                  .firstWhere(
+                                    (BankAccount account) =>
+                                        account.id == fromAccountId,
+                                  );
+                              final BankAccount toAccount = accounts
+                                  .firstWhere(
+                                    (BankAccount account) =>
+                                        account.id == toAccountId,
+                                  );
 
-                        final List<Expense> transferEntries = <Expense>[
-                          Expense(
-                            id: const Uuid().v4(),
-                            amount: amount,
-                            category: ExpenseCategory.other,
-                            date: DateTime.now(),
-                            note: sourceNote,
-                            currencyCode: settings.currencyCode,
-                            accountId: fromAccount.id,
-                            isTransfer: true,
-                            transferGroupId: transferId,
-                          ),
-                          Expense(
-                            id: const Uuid().v4(),
-                            amount: -amount,
-                            category: ExpenseCategory.other,
-                            date: DateTime.now(),
-                            note: targetNote,
-                            currencyCode: settings.currencyCode,
-                            accountId: toAccount.id,
-                            isTransfer: true,
-                            transferGroupId: transferId,
-                          ),
-                        ];
+                              final String transferId = const Uuid().v4();
+                              final String noteBase = noteInput.trim();
+                              final String toAccountName = settings
+                                  .displayBankAccountName(toAccount);
+                              final String fromAccountName = settings
+                                  .displayBankAccountName(fromAccount);
+                              final String sourceNote = noteBase.isEmpty
+                                  ? _ta(
+                                      'Transfer to {target}',
+                                      <String, String>{
+                                        'target': toAccountName,
+                                      },
+                                      fr: 'Transfert vers {target}',
+                                    )
+                                  : '$noteBase -> $toAccountName';
+                              final String targetNote = noteBase.isEmpty
+                                  ? _ta(
+                                      'Transfer from {source}',
+                                      <String, String>{
+                                        'source': fromAccountName,
+                                      },
+                                      fr: 'Transfert depuis {source}',
+                                    )
+                                  : '$noteBase <- $fromAccountName';
 
-                        await expenseController.addExpensesBulk(
-                          transferEntries,
-                        );
-                        await toolsController.evaluateBudgets(
-                          expenses: expenseController.expensesForAccount(
-                            settings.activeBankAccountId,
-                          ),
-                          currencyCode: settings.currencyCode,
-                        );
+                              final List<Expense> transferEntries = <Expense>[
+                                Expense(
+                                  id: const Uuid().v4(),
+                                  amount: amount,
+                                  category: ExpenseCategory.other,
+                                  date: DateTime.now(),
+                                  note: sourceNote,
+                                  currencyCode: settings.currencyCode,
+                                  accountId: fromAccount.id,
+                                  isTransfer: true,
+                                  transferGroupId: transferId,
+                                ),
+                                Expense(
+                                  id: const Uuid().v4(),
+                                  amount: -amount,
+                                  category: ExpenseCategory.other,
+                                  date: DateTime.now(),
+                                  note: targetNote,
+                                  currencyCode: settings.currencyCode,
+                                  accountId: toAccount.id,
+                                  isTransfer: true,
+                                  transferGroupId: transferId,
+                                ),
+                              ];
 
-                        if (!dialogContext.mounted) {
-                          return;
-                        }
-                        Navigator.of(dialogContext).pop();
-                        if (!mounted) {
-                          return;
-                        }
-                        ScaffoldMessenger.of(this.context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              _ta(
-                                'Transferred {amount} {currency} between accounts.',
-                                <String, String>{
-                                  'amount': amount.toStringAsFixed(2),
-                                  'currency': settings.currencyCode,
-                                },
-                                fr: 'Transfert de {amount} {currency} entre comptes.',
+                              try {
+                                await expenseController.addExpensesBulk(
+                                  transferEntries,
+                                );
+                                await toolsController.evaluateBudgets(
+                                  expenses: expenseController
+                                      .expensesForAccount(
+                                        settings.activeBankAccountId,
+                                      ),
+                                  currencyCode: settings.currencyCode,
+                                );
+                              } catch (_) {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() {
+                                    submitting = false;
+                                    errorText = _t(
+                                      'Transfer failed. Check your connection and try again.',
+                                      fr: 'Le transfert a echoue. Verifiez votre connexion et reessayez.',
+                                    );
+                                  });
+                                }
+                                return;
+                              }
+
+                              if (!dialogContext.mounted) {
+                                return;
+                              }
+                              Navigator.of(dialogContext).pop();
+                              if (!mounted) {
+                                return;
+                              }
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    _ta(
+                                      'Transferred {amount} {currency} between accounts.',
+                                      <String, String>{
+                                        'amount': amount.toStringAsFixed(2),
+                                        'currency': settings.currencyCode,
+                                      },
+                                      fr: 'Transfert de {amount} {currency} entre comptes.',
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                      child: submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
                               ),
-                            ),
-                          ),
-                        );
-                      },
-                      child: Text(_t('Transfer', fr: 'Transferer')),
+                            )
+                          : Text(_t('Transfer', fr: 'Transferer')),
                     ),
                   ],
                 );
@@ -1191,7 +1268,7 @@ class _HomePageState extends State<HomePage> {
   Widget _balanceCard(
     BuildContext context, {
     required double totalBalance,
-    required double percentageChange,
+    required double? percentageChange,
     required String currencyCode,
     required List<double> sparklinePoints,
     required double cardHeight,
@@ -1232,36 +1309,39 @@ class _HomePageState extends State<HomePage> {
                       ),
                     ),
                     const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+                    if (percentageChange != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          color: Colors.white.withValues(alpha: 0.18),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              percentageChange >= 0
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_downward_rounded,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              '${percentageChange >= 0 ? '+' : ''}${percentageChange.abs().toStringAsFixed(0)}%',
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                            ),
+                          ],
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        color: Colors.white.withValues(alpha: 0.18),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            Icons.arrow_upward_rounded,
-                            size: 12,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            '${percentageChange >= 0 ? '+' : ''}${percentageChange.abs().toStringAsFixed(0)}%',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1547,19 +1627,21 @@ class _HomePageState extends State<HomePage> {
     required double currentWeek,
     required double previousWeek,
   }) {
-    final List<double> base = <double>[
-      max(previousWeek * 0.78, 30),
-      max(previousWeek * 0.85, 45),
-      max(previousWeek * 0.95, 60),
-      max(currentWeek * 0.88, 50),
-      max(currentWeek, 65),
-      max(currentWeek * 1.05, 70),
-    ];
-
-    if (base.every((double v) => v <= 0)) {
-      return const <double>[45, 62, 56, 70, 75, 84];
+    if (currentWeek <= 0 && previousWeek <= 0) {
+      // No real spending data yet for either week: show a flat baseline
+      // instead of a fabricated rising trend that would mislead a brand
+      // new user into thinking there is already activity to show.
+      return const <double>[0, 0, 0, 0, 0, 0];
     }
-    return base;
+
+    return <double>[
+      max(previousWeek * 0.78, 0),
+      max(previousWeek * 0.85, 0),
+      max(previousWeek * 0.95, 0),
+      max(currentWeek * 0.88, 0),
+      max(currentWeek, 0),
+      max(currentWeek * 1.05, 0),
+    ];
   }
 
   Future<void> _showAddIncomeDialog(
@@ -1568,115 +1650,170 @@ class _HomePageState extends State<HomePage> {
   ) async {
     String amountInput = '';
     String noteInput = '';
+    bool submitting = false;
 
     await showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: Text(_t('Add Income', fr: 'Ajouter revenu')),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              TextFormField(
-                onChanged: (String value) {
-                  amountInput = value;
-                },
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: InputDecoration(
-                  hintText: _t('Income amount', fr: 'Montant du revenu'),
-                  prefixIcon: Icon(Icons.payments_rounded),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextFormField(
-                onChanged: (String value) {
-                  noteInput = value;
-                },
-                decoration: InputDecoration(
-                  hintText: _t(
-                    'Source (Salary, Bonus...)',
-                    fr: 'Source (Salaire, Prime...)',
-                  ),
-                  prefixIcon: Icon(Icons.edit_note_rounded),
-                ),
-              ),
-            ],
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(_t('Cancel', fr: 'Annuler')),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final double value =
-                    double.tryParse(amountInput.trim().replaceAll(',', '.')) ??
-                    0;
-                if (value <= 0) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          _t(
-                            'Please enter a valid income amount.',
-                            fr: 'Veuillez entrer un montant de revenu valide.',
+        return StatefulBuilder(
+          builder:
+              (
+                BuildContext context,
+                void Function(void Function()) setDialogState,
+              ) {
+                return AlertDialog(
+                  title: Text(_t('Add Income', fr: 'Ajouter revenu')),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      TextFormField(
+                        enabled: !submitting,
+                        onChanged: (String value) {
+                          amountInput = value;
+                        },
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: _t(
+                            'Income amount',
+                            fr: 'Montant du revenu',
                           ),
+                          prefixIcon: Icon(Icons.payments_rounded),
                         ),
                       ),
-                    );
-                  }
-                  return;
-                }
-
-                final ExpenseController expenses = context
-                    .read<ExpenseController>();
-                final ToolsController tools = context.read<ToolsController>();
-                final Expense incomeExpense = Expense(
-                  id: const Uuid().v4(),
-                  amount: -value,
-                  category: ExpenseCategory.other,
-                  date: DateTime.now(),
-                  note: noteInput.trim().isEmpty
-                      ? _t('Income', fr: 'Revenu')
-                      : noteInput.trim(),
-                  currencyCode: settings.currencyCode,
-                  accountId: settings.activeBankAccountId,
-                );
-                await expenses.addExpense(incomeExpense);
-                await tools.evaluateSmartSavingPlan(
-                  totalIncomeForMonth:
-                      settings.monthlyIncome +
-                      expenses.monthlyIncomeTransactionsForAccount(
-                        settings.activeBankAccountId,
+                      const SizedBox(height: 10),
+                      TextFormField(
+                        enabled: !submitting,
+                        onChanged: (String value) {
+                          noteInput = value;
+                        },
+                        decoration: InputDecoration(
+                          hintText: _t(
+                            'Source (Salary, Bonus...)',
+                            fr: 'Source (Salaire, Prime...)',
+                          ),
+                          prefixIcon: Icon(Icons.edit_note_rounded),
+                        ),
                       ),
-                  savingsGoal: settings.monthlySavingsGoal,
-                  spentForMonth: expenses.monthlySpendingForAccount(
-                    settings.activeBankAccountId,
+                    ],
                   ),
-                  currencyCode: settings.currencyCode,
-                );
-
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop();
-                }
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        _t(
-                          'Income added successfully.',
-                          fr: 'Revenu ajoute avec succes.',
-                        ),
-                      ),
+                  actions: <Widget>[
+                    TextButton(
+                      onPressed: submitting
+                          ? null
+                          : () => Navigator.of(dialogContext).pop(),
+                      child: Text(_t('Cancel', fr: 'Annuler')),
                     ),
-                  );
-                }
+                    ElevatedButton(
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              final double value =
+                                  double.tryParse(
+                                    amountInput.trim().replaceAll(',', '.'),
+                                  ) ??
+                                  0;
+                              if (value <= 0) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        _t(
+                                          'Please enter a valid income amount.',
+                                          fr: 'Veuillez entrer un montant de revenu valide.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+
+                              // Guard against double-submission for the
+                              // duration of the Firestore write.
+                              setDialogState(() => submitting = true);
+
+                              final ExpenseController expenses = context
+                                  .read<ExpenseController>();
+                              final ToolsController tools = context
+                                  .read<ToolsController>();
+                              final Expense incomeExpense = Expense(
+                                id: const Uuid().v4(),
+                                amount: -value,
+                                category: ExpenseCategory.other,
+                                date: DateTime.now(),
+                                note: noteInput.trim().isEmpty
+                                    ? _t('Income', fr: 'Revenu')
+                                    : noteInput.trim(),
+                                currencyCode: settings.currencyCode,
+                                accountId: settings.activeBankAccountId,
+                              );
+
+                              try {
+                                await expenses.addExpense(incomeExpense);
+                                await tools.evaluateSmartSavingPlan(
+                                  totalIncomeForMonth:
+                                      settings.monthlyIncome +
+                                      expenses
+                                          .monthlyIncomeTransactionsForAccount(
+                                            settings.activeBankAccountId,
+                                          ),
+                                  savingsGoal: settings.monthlySavingsGoal,
+                                  spentForMonth: expenses
+                                      .monthlySpendingForAccount(
+                                        settings.activeBankAccountId,
+                                      ),
+                                  currencyCode: settings.currencyCode,
+                                );
+                              } catch (_) {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => submitting = false);
+                                  ScaffoldMessenger.of(
+                                    dialogContext,
+                                  ).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        _t(
+                                          'Could not add income. Check your connection and try again.',
+                                          fr: 'Impossible d ajouter le revenu. Verifiez votre connexion et reessayez.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+
+                              if (dialogContext.mounted) {
+                                Navigator.of(dialogContext).pop();
+                              }
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      _t(
+                                        'Income added successfully.',
+                                        fr: 'Revenu ajoute avec succes.',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                      child: submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : Text(_t('Save', fr: 'Enregistrer')),
+                    ),
+                  ],
+                );
               },
-              child: Text(_t('Save', fr: 'Enregistrer')),
-            ),
-          ],
         );
       },
     );
@@ -1911,146 +2048,203 @@ class _HomePageState extends State<HomePage> {
     ExpenseCategory selectedCategory = ExpenseCategory.other;
     String amountInput = result.amount?.toStringAsFixed(2) ?? '';
     String noteInput = result.suggestedNote;
+    bool submitting = false;
 
     await showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: Text(
-            _t('Scan Receipt Result', fr: 'Resultat du scan de recu'),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                TextFormField(
-                  initialValue: amountInput,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
+        return StatefulBuilder(
+          builder:
+              (
+                BuildContext context,
+                void Function(void Function()) setDialogState,
+              ) {
+                return AlertDialog(
+                  title: Text(
+                    _t('Scan Receipt Result', fr: 'Resultat du scan de recu'),
                   ),
-                  onChanged: (String value) {
-                    amountInput = value;
-                  },
-                  decoration: InputDecoration(
-                    hintText: _t('Amount', fr: 'Montant'),
-                    prefixIcon: Icon(Icons.payments_rounded),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<ExpenseCategory>(
-                  initialValue: selectedCategory,
-                  items: ExpenseCategory.values
-                      .map(
-                        (ExpenseCategory category) =>
-                            DropdownMenuItem<ExpenseCategory>(
-                              value: category,
-                              child: Text(
-                                category.localizedLabel(settings.localeCode),
-                              ),
-                            ),
-                      )
-                      .toList(growable: false),
-                  onChanged: (ExpenseCategory? value) {
-                    if (value != null) {
-                      selectedCategory = value;
-                    }
-                  },
-                  decoration: InputDecoration(
-                    hintText: _t('Category', fr: 'Categorie'),
-                    prefixIcon: Icon(Icons.category_outlined),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  initialValue: noteInput,
-                  onChanged: (String value) {
-                    noteInput = value;
-                  },
-                  decoration: InputDecoration(
-                    hintText: _t('Note', fr: 'Note'),
-                    prefixIcon: Icon(Icons.edit_note_rounded),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(_t('Cancel', fr: 'Annuler')),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final double amount =
-                    double.tryParse(amountInput.trim().replaceAll(',', '.')) ??
-                    0;
-                if (amount <= 0) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          _t(
-                            'Please enter a valid amount.',
-                            fr: 'Veuillez entrer un montant valide.',
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        TextFormField(
+                          enabled: !submitting,
+                          initialValue: amountInput,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (String value) {
+                            amountInput = value;
+                          },
+                          decoration: InputDecoration(
+                            hintText: _t('Amount', fr: 'Montant'),
+                            prefixIcon: Icon(Icons.payments_rounded),
                           ),
                         ),
-                      ),
-                    );
-                  }
-                  return;
-                }
-
-                final Expense expense = Expense(
-                  id: const Uuid().v4(),
-                  amount: amount,
-                  category: selectedCategory,
-                  date: result.date ?? DateTime.now(),
-                  note: noteInput.trim().isEmpty
-                      ? _t('Scanned receipt', fr: 'Recu scanne')
-                      : noteInput.trim(),
-                  currencyCode: settings.currencyCode,
-                  accountId: settings.activeBankAccountId,
-                );
-
-                await expenseController.addExpense(expense);
-                await tools.evaluateBudgets(
-                  expenses: expenseController.expensesForAccount(
-                    settings.activeBankAccountId,
-                  ),
-                  currencyCode: settings.currencyCode,
-                );
-                await tools.evaluateSmartSavingPlan(
-                  totalIncomeForMonth:
-                      settings.monthlyIncome +
-                      expenseController.monthlyIncomeTransactionsForAccount(
-                        settings.activeBankAccountId,
-                      ),
-                  savingsGoal: settings.monthlySavingsGoal,
-                  spentForMonth: expenseController.monthlySpendingForAccount(
-                    settings.activeBankAccountId,
-                  ),
-                  currencyCode: settings.currencyCode,
-                );
-
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop();
-                }
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        _t(
-                          'Expense added from scanned receipt.',
-                          fr: 'Depense ajoutee depuis le recu scanne.',
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<ExpenseCategory>(
+                          initialValue: selectedCategory,
+                          items: ExpenseCategory.values
+                              .map(
+                                (ExpenseCategory category) =>
+                                    DropdownMenuItem<ExpenseCategory>(
+                                      value: category,
+                                      child: Text(
+                                        category.localizedLabel(
+                                          settings.localeCode,
+                                        ),
+                                      ),
+                                    ),
+                              )
+                              .toList(growable: false),
+                          onChanged: submitting
+                              ? null
+                              : (ExpenseCategory? value) {
+                                  if (value != null) {
+                                    setDialogState(
+                                      () => selectedCategory = value,
+                                    );
+                                  }
+                                },
+                          decoration: InputDecoration(
+                            hintText: _t('Category', fr: 'Categorie'),
+                            prefixIcon: Icon(Icons.category_outlined),
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          enabled: !submitting,
+                          initialValue: noteInput,
+                          onChanged: (String value) {
+                            noteInput = value;
+                          },
+                          decoration: InputDecoration(
+                            hintText: _t('Note', fr: 'Note'),
+                            prefixIcon: Icon(Icons.edit_note_rounded),
+                          ),
+                        ),
+                      ],
                     ),
-                  );
-                }
+                  ),
+                  actions: <Widget>[
+                    TextButton(
+                      onPressed: submitting
+                          ? null
+                          : () => Navigator.of(dialogContext).pop(),
+                      child: Text(_t('Cancel', fr: 'Annuler')),
+                    ),
+                    ElevatedButton(
+                      onPressed: submitting
+                          ? null
+                          : () async {
+                              final double amount =
+                                  double.tryParse(
+                                    amountInput.trim().replaceAll(',', '.'),
+                                  ) ??
+                                  0;
+                              if (amount <= 0) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        _t(
+                                          'Please enter a valid amount.',
+                                          fr: 'Veuillez entrer un montant valide.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+
+                              // Guard against double-submission for the
+                              // duration of the Firestore write.
+                              setDialogState(() => submitting = true);
+
+                              final Expense expense = Expense(
+                                id: const Uuid().v4(),
+                                amount: amount,
+                                category: selectedCategory,
+                                date: result.date ?? DateTime.now(),
+                                note: noteInput.trim().isEmpty
+                                    ? _t('Scanned receipt', fr: 'Recu scanne')
+                                    : noteInput.trim(),
+                                currencyCode: settings.currencyCode,
+                                accountId: settings.activeBankAccountId,
+                              );
+
+                              try {
+                                await expenseController.addExpense(expense);
+                                await tools.evaluateBudgets(
+                                  expenses: expenseController
+                                      .expensesForAccount(
+                                        settings.activeBankAccountId,
+                                      ),
+                                  currencyCode: settings.currencyCode,
+                                );
+                                await tools.evaluateSmartSavingPlan(
+                                  totalIncomeForMonth:
+                                      settings.monthlyIncome +
+                                      expenseController
+                                          .monthlyIncomeTransactionsForAccount(
+                                            settings.activeBankAccountId,
+                                          ),
+                                  savingsGoal: settings.monthlySavingsGoal,
+                                  spentForMonth: expenseController
+                                      .monthlySpendingForAccount(
+                                        settings.activeBankAccountId,
+                                      ),
+                                  currencyCode: settings.currencyCode,
+                                );
+                              } catch (_) {
+                                if (dialogContext.mounted) {
+                                  setDialogState(() => submitting = false);
+                                  ScaffoldMessenger.of(
+                                    dialogContext,
+                                  ).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        _t(
+                                          'Could not save expense. Check your connection and try again.',
+                                          fr: 'Impossible d enregistrer la depense. Verifiez votre connexion et reessayez.',
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                                return;
+                              }
+
+                              if (dialogContext.mounted) {
+                                Navigator.of(dialogContext).pop();
+                              }
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      _t(
+                                        'Expense added from scanned receipt.',
+                                        fr: 'Depense ajoutee depuis le recu scanne.',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                      child: submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                              ),
+                            )
+                          : Text(_t('Save', fr: 'Enregistrer')),
+                    ),
+                  ],
+                );
               },
-              child: Text(_t('Save', fr: 'Enregistrer')),
-            ),
-          ],
         );
       },
     );
